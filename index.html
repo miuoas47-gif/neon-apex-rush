@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Apex Rush — a top-down arcade racer</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #070b14; height: 100%; overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: #e2e8f0; }
+  #wrap { position: fixed; inset: 0; }
+  canvas#game { display: block; width: 100vw; height: 100vh; }
+  .hud { position: absolute; color: #fff; text-shadow: 0 2px 8px rgba(0,0,0,.7);
+    user-select: none; pointer-events: none; }
+  #speed { right: 28px; bottom: 22px; text-align: right; }
+  #speed .num { font-size: 56px; font-weight: 800; line-height: .95; color: #22d3ee; }
+  #speed .unit { font-size: 15px; letter-spacing: 2px; color: #94a3b8; }
+  #race { left: 28px; top: 20px; font-size: 20px; font-weight: 700; }
+  #race .pos { font-size: 44px; color: #fbbf24; line-height: 1; }
+  #race .lap { color: #cbd5e1; }
+  #times { left: 28px; top: 132px; font-size: 16px; line-height: 1.7; color: #e2e8f0; }
+  #times b { color: #22d3ee; }
+  #map { right: 24px; top: 20px; border: 2px solid rgba(148,163,184,.5); border-radius: 10px;
+    background: rgba(2,6,23,.55); }
+  #banner { left: 50%; top: 34%; transform: translate(-50%,-50%); text-align: center; width: 100%; }
+  #banner .big { font-size: 92px; font-weight: 900; letter-spacing: 4px; color: #22d3ee; }
+  #banner .sub { font-size: 22px; color: #e2e8f0; margin-top: 6px; }
+  #title { left: 50%; top: 50%; transform: translate(-50%,-50%); text-align: center; width: 100%; }
+  #title h1 { font-size: 84px; margin: 0; font-weight: 900; letter-spacing: 3px;
+    background: linear-gradient(90deg,#22d3ee,#f472b6,#fbbf24);
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #title p { font-size: 20px; color: #cbd5e1; margin: 10px 0 0; }
+  #title .keys { margin-top: 26px; font-size: 17px; color: #94a3b8; line-height: 1.9; }
+  #title .keys b { color: #e2e8f0; background: #1e293b; border: 1px solid #475569;
+    border-radius: 6px; padding: 2px 9px; margin: 0 2px; }
+  #results { left: 50%; top: 50%; transform: translate(-50%,-50%); width: 520px;
+    background: rgba(2,6,23,.88); border: 1px solid #334155; border-radius: 14px; padding: 26px 30px; }
+  #results h2 { margin: 0 0 4px; font-size: 34px; color: #fbbf24; }
+  #results table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 18px; }
+  #results td { padding: 7px 4px; border-bottom: 1px solid #1e293b; }
+  #results td:last-child { text-align: right; color: #22d3ee; font-weight: 700; }
+  #results .again { margin-top: 16px; color: #94a3b8; font-size: 15px; }
+  #toast { left: 50%; bottom: 26px; transform: translateX(-50%); font-size: 16px; color: #94a3b8; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="race" class="hud hidden"><span class="pos">4th</span><br><span class="lap">LAP 1/3</span></div>
+  <div id="times" class="hud hidden">TIME <b>0:00.000</b><br>BEST LAP <b>--</b><br>LAST LAP <b>--</b></div>
+  <canvas id="map" class="hud hidden" width="220" height="150"></canvas>
+  <div id="speed" class="hud hidden"><span class="num">0</span><br><span class="unit">KM/H</span></div>
+  <div id="banner" class="hud hidden"><div class="big"></div><div class="sub"></div></div>
+  <div id="title" class="hud">
+    <h1>NEON APEX RUSH</h1>
+    <p>Three laps. Four cars. One apex. Beat Vex, Orion and Juno around the Apex Circuit.</p>
+    <div class="keys">
+      <b>&#8593;</b>/<b>W</b> accelerate &nbsp; <b>&#8595;</b>/<b>S</b> brake &nbsp; <b>&#8592;</b><b>&#8594;</b>/<b>A</b><b>D</b> steer<br>
+      <b>Enter</b> start race &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart
+    </div>
+  </div>
+  <div id="results" class="hud hidden"></div>
+  <div id="toast" class="hud">Neon Apex Rush — built for make.fun's "Make the best racing game" bounty</div>
+</div>
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Neon Apex Rush: top-down arcade racer. Same track + physics as main.ts.
+// ---------------------------------------------------------------------------
+const DT = 1 / 60;
+const LAPS = 3;
+const ACCEL = 520, BRAKE = 950, MAX_SPEED = 640, MAX_REVERSE = 170;
+const STEER_RATE = 2.7, DRAG = 0.32, GRASS_FACTOR = 0.45;
+const ROAD_HALF = 105;
+const WORLD_W = 2400, WORLD_H = 1600;
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Apex Circuit control points (shared with main.ts).
+const CONTROL = [
+  [300, 1150], [300, 700], [450, 380], [800, 250], [1250, 230],
+  [1650, 260], [1980, 420], [2120, 750], [2000, 1080], [1750, 1260],
+  [1350, 1300], [1050, 1180], [900, 950], [700, 900], [480, 1000],
+];
+const SAMPLES = 720;
+
+function catmullRom(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return {
+    x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+    y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+  };
+}
+
+const TRACK = (() => {
+  const pts = [];
+  const n = CONTROL.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = { x: CONTROL[(i - 1 + n) % n][0], y: CONTROL[(i - 1 + n) % n][1] };
+    const p1 = { x: CONTROL[i][0], y: CONTROL[i][1] };
+    const p2 = { x: CONTROL[(i + 1) % n][0], y: CONTROL[(i + 1) % n][1] };
+    const p3 = { x: CONTROL[(i + 2) % n][0], y: CONTROL[(i + 2) % n][1] };
+    const per = Math.floor(SAMPLES / n);
+    for (let j = 0; j < per; j++) pts.push(catmullRom(p0, p1, p2, p3, j / per));
+  }
+  const cum = [0];
+  for (let i = 1; i <= pts.length; i++) {
+    const a = pts[i - 1], b = pts[i % pts.length];
+    cum.push(cum[i - 1] + Math.hypot(b.x - a.x, b.y - a.y));
+  }
+  return { pts, cum, total: cum[pts.length] };
+})();
+
+function nearestIndex(x, y, hint) {
+  let best = hint, bestD = Infinity;
+  for (let k = -40; k <= 40; k++) {
+    const i = (((hint + k) % TRACK.pts.length) + TRACK.pts.length) % TRACK.pts.length;
+    const p = TRACK.pts[i];
+    const d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+function offTrack(x, y, idx) {
+  const p = TRACK.pts[idx];
+  return Math.hypot(p.x - x, p.y - y) > ROAD_HALF + 14;
+}
+function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+// ---------------------------------------------------------------------------
+// Cars, input, race state
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const mapCanvas = document.getElementById("map");
+const mapCtx = mapCanvas.getContext("2d");
+
+const DRIVERS = [
+  { name: "YOU", color: "#22d3ee", dark: "#0e7490", skill: 1.0, human: true },
+  { name: "VEX", color: "#f472b6", dark: "#9d174d", skill: 0.985, human: false },
+  { name: "ORION", color: "#fbbf24", dark: "#92400e", skill: 0.965, human: false },
+  { name: "JUNO", color: "#a3e635", dark: "#3f6212", skill: 0.94, human: false },
+];
+
+const keys = {};
+let autopilot = false; // shot modes drive the player car automatically
+addEventListener("keydown", (e) => {
+  keys[e.key.toLowerCase()] = true;
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) e.preventDefault();
+  if (e.key === "Enter" && state === "title") startRace();
+  if (e.key.toLowerCase() === "p" && (state === "racing" || state === "paused")) togglePause();
+  if (e.key.toLowerCase() === "r" && state !== "title") startRace();
+});
+addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+
+let state = "title"; // title | countdown | racing | paused | finished
+let cars = [];
+let raceTime = 0, countdownT = 0, countdownShown = "";
+let resultsDelay = 0; // seconds since the player finished; lets the field finish too
+let particles = [];
+let skids = [];
+let camX = 1200, camY = 800, camZoom = 0.85;
+let finishOrder = [];
+
+function gridSlot(i) {
+  const back = 46 + Math.floor(i / 2) * 52;
+  const side = i % 2 === 0 ? -52 : 52;
+  const p0 = TRACK.pts[0], p1 = TRACK.pts[1];
+  const dir = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+  const stepLen = TRACK.total / TRACK.pts.length;
+  let idx = TRACK.pts.length - Math.round(back / stepLen);
+  idx = ((idx % TRACK.pts.length) + TRACK.pts.length) % TRACK.pts.length;
+  const p = TRACK.pts[idx];
+  return { x: p.x + -Math.sin(dir) * side, y: p.y + Math.cos(dir) * side, angle: dir, idx };
+}
+
+function resetRace() {
+  cars = DRIVERS.map((d, i) => {
+    const g = gridSlot(i);
+    return { ...d, x: g.x, y: g.y, angle: g.angle, speed: 0, idx: g.idx,
+      lap: 1, lapStart: 0, started: false, lapTimes: [], finished: false,
+      finishTime: 0, progress: 0, offTrackSteps: 0, steerSmooth: 0 };
+  });
+  raceTime = 0; countdownT = 0; particles = []; skids = []; finishOrder = []; resultsDelay = 0;
+  const p = cars[0];
+  camX = p.x; camY = p.y;
+}
+
+function fmt(t) {
+  if (t == null || !isFinite(t)) return "--";
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return m + ":" + s.toFixed(3).padStart(6, "0");
+}
+function ord(n) { return n === 1 ? "1st" : n === 2 ? "2nd" : n === 3 ? "3rd" : n + "th"; }
+
+function carProgress(c) {
+  const along = TRACK.cum[c.idx] + (c.started ? 0 : -TRACK.total);
+  return (c.lap - 1) * TRACK.total + along;
+}
+
+function driveCar(car, dt, input) {
+  // input: {throttle 0|1, brake 0|1, steer -1..1}
+  const grass = offTrack(car.x, car.y, car.idx);
+  if (grass) car.offTrackSteps++;
+  const grip = grass ? GRASS_FACTOR : 1;
+  if (input.throttle) car.speed += ACCEL * grip * dt;
+  if (input.brake) car.speed -= (car.speed > 5 ? BRAKE : ACCEL * 0.55) * dt;
+  car.speed -= car.speed * DRAG * dt * (car.speed / MAX_SPEED);
+  if (car.speed > MAX_SPEED * grip) car.speed = MAX_SPEED * grip;
+  if (car.speed < -MAX_REVERSE) car.speed = -MAX_REVERSE;
+  if (!input.throttle && !input.brake) car.speed -= car.speed * 0.6 * dt;
+  const authority = Math.min(1, Math.abs(car.speed) / 180);
+  car.steerSmooth += (input.steer - car.steerSmooth) * Math.min(1, dt * 10);
+  car.angle += car.steerSmooth * STEER_RATE * authority * dt * (car.speed >= 0 ? 1 : -1);
+  car.x += Math.cos(car.angle) * car.speed * dt;
+  car.y += Math.sin(car.angle) * car.speed * dt;
+  const prevIdx = car.idx;
+  car.idx = nearestIndex(car.x, car.y, car.idx);
+  if (prevIdx > TRACK.pts.length - 60 && car.idx < 60) {
+    if (!car.started) { car.started = true; car.lapStart = raceTime; }
+    else {
+      car.lapTimes.push(raceTime - car.lapStart);
+      car.lapStart = raceTime;
+      car.lap++;
+      if (car.lap > LAPS && !car.finished) {
+        car.finished = true;
+        car.finishTime = raceTime;
+        finishOrder.push(car);
+      }
+    }
+  }
+  // Skid marks + smoke when sliding hard or on grass.
+  const sliding = Math.abs(car.steerSmooth) > 0.75 && Math.abs(car.speed) > 320;
+  if (sliding || grass) {
+    skids.push({ x: car.x, y: car.y, a: car.angle, life: 1 });
+    if (skids.length > 400) skids.shift();
+    if (Math.random() < 0.5) particles.push({ x: car.x, y: car.y, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.5) * 30, r: 6 + Math.random() * 8, life: 1 });
+  }
+}
+
+function aiInput(car) {
+  const look = (car.idx + Math.round(26 + 18 * car.skill)) % TRACK.pts.length;
+  const target = TRACK.pts[look];
+  const pA = TRACK.pts[car.idx], pB = TRACK.pts[(car.idx + 1) % TRACK.pts.length];
+  const segAng = Math.atan2(pB.y - pA.y, pB.x - pA.x);
+  const lateral = (car.skill - 0.97) * 260;
+  const tx = target.x + -Math.sin(segAng) * lateral;
+  const ty = target.y + Math.cos(segAng) * lateral;
+  const diff = angleDiff(Math.atan2(ty - car.y, tx - car.x), car.angle);
+  const ahead = TRACK.pts[(car.idx + 14) % TRACK.pts.length];
+  const ahead2 = TRACK.pts[(car.idx + 30) % TRACK.pts.length];
+  const a1 = Math.atan2(ahead.y - pA.y, ahead.x - pA.x);
+  const a2 = Math.atan2(ahead2.y - ahead.y, ahead2.x - ahead.x);
+  const corner = Math.abs(angleDiff(a2, a1));
+  const targetSpeed = MAX_SPEED * car.skill * (1 - Math.min(0.55, corner * 1.15));
+  return {
+    throttle: car.speed < targetSpeed ? 1 : 0,
+    brake: car.speed > targetSpeed + 40 ? 1 : 0,
+    steer: Math.max(-1, Math.min(1, diff * 2.2)),
+  };
+}
+
+function humanInput() {
+  return {
+    throttle: (keys["arrowup"] || keys["w"]) ? 1 : 0,
+    brake: (keys["arrowdown"] || keys["s"]) ? 1 : 0,
+    steer: ((keys["arrowleft"] || keys["a"]) ? -1 : 0) + ((keys["arrowright"] || keys["d"]) ? 1 : 0),
+  };
+}
+
+function stepRace(dt) {
+  raceTime += dt;
+  for (const car of cars) {
+    if (car.finished) continue;
+    driveCar(car, dt, car.human && !autopilot ? humanInput() : aiInput(car));
+  }
+  // Car-to-car push-apart.
+  for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
+    const a = cars[i], b = cars[j];
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+    if (d > 0.01 && d < 44) {
+      const push = (44 - d) / 2, ux = dx / d, uy = dy / d;
+      a.x -= ux * push; a.y -= uy * push; b.x += ux * push; b.y += uy * push;
+    }
+  }
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt * 1.4; p.r += dt * 10; }
+  particles = particles.filter((p) => p.life > 0);
+  for (const s of skids) s.life -= dt * 0.08;
+  skids = skids.filter((s) => s.life > 0);
+  // Once the player finishes, keep the race running briefly so the rest of
+  // the field crosses the line too, then show the full results table.
+  if (cars[0].finished && state === "racing") {
+    resultsDelay += dt;
+    if (cars.every((c) => c.finished) || resultsDelay > 12) showResults();
+  }
+}
+
+function playerPosition() {
+  const order = [...cars].sort((a, b) => {
+    if (a.finished && b.finished) return a.finishTime - b.finishTime;
+    if (a.finished) return -1;
+    if (b.finished) return 1;
+    return carProgress(b) - carProgress(a);
+  });
+  return order.indexOf(cars[0]) + 1;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: pre-rendered track layer + cars + HUD
+// ---------------------------------------------------------------------------
+const trackLayer = document.createElement("canvas");
+trackLayer.width = WORLD_W; trackLayer.height = WORLD_H;
+(function paintTrack() {
+  const g = trackLayer.getContext("2d");
+  // Grass.
+  g.fillStyle = "#0d2818";
+  g.fillRect(0, 0, WORLD_W, WORLD_H);
+  const rng = mulberry32(42);
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.08)";
+    g.beginPath();
+    g.arc(rng() * WORLD_W, rng() * WORLD_H, 3 + rng() * 14, 0, 7);
+    g.fill();
+  }
+  // Outer runoff glow.
+  const path = new Path2D();
+  TRACK.pts.forEach((p, i) => (i === 0 ? path.moveTo(p.x, p.y) : path.lineTo(p.x, p.y)));
+  path.closePath();
+  g.lineJoin = "round"; g.lineCap = "round";
+  g.strokeStyle = "#164e2e"; g.lineWidth = ROAD_HALF * 2 + 56; g.stroke(path);
+  // Asphalt.
+  g.strokeStyle = "#232a35"; g.lineWidth = ROAD_HALF * 2; g.stroke(path);
+  g.strokeStyle = "#2e3745"; g.lineWidth = ROAD_HALF * 2 - 26; g.stroke(path);
+  // Kerbs on the tight corners: red/white dashes along both edges.
+  for (let i = 0; i < TRACK.pts.length; i += 2) {
+    const a = TRACK.pts[i], b = TRACK.pts[(i + 6) % TRACK.pts.length];
+    const turn = Math.abs(angleDiff(Math.atan2(b.y - a.y, b.x - a.x),
+      Math.atan2(TRACK.pts[(i + 12) % TRACK.pts.length].y - b.y, TRACK.pts[(i + 12) % TRACK.pts.length].x - b.x)));
+    if (turn < 0.10) continue;
+    const seg = Math.atan2(b.y - a.y, b.x - a.x);
+    const nx = -Math.sin(seg), ny = Math.cos(seg);
+    g.fillStyle = (Math.floor(i / 2) % 2 === 0) ? "#dc2626" : "#f8fafc";
+    g.fillRect(a.x + nx * (ROAD_HALF - 4) - 5, a.y + ny * (ROAD_HALF - 4) - 5, 10, 10);
+    g.fillRect(a.x - nx * (ROAD_HALF - 4) - 5, a.y - ny * (ROAD_HALF - 4) - 5, 10, 10);
+  }
+  // Neon edge lines.
+  g.strokeStyle = "#22d3ee"; g.lineWidth = 4; g.globalAlpha = 0.85;
+  g.beginPath();
+  TRACK.pts.forEach((p, i) => {
+    const q = TRACK.pts[(i + 1) % TRACK.pts.length];
+    const ang = Math.atan2(q.y - p.y, q.x - p.x);
+    const x = p.x + -Math.sin(ang) * (ROAD_HALF - 6), y = p.y + Math.cos(ang) * (ROAD_HALF - 6);
+    i === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+  });
+  g.closePath(); g.stroke();
+  g.strokeStyle = "#f472b6";
+  g.beginPath();
+  TRACK.pts.forEach((p, i) => {
+    const q = TRACK.pts[(i + 1) % TRACK.pts.length];
+    const ang = Math.atan2(q.y - p.y, q.x - p.x);
+    const x = p.x + Math.sin(ang) * (ROAD_HALF - 6), y = p.y - Math.cos(ang) * (ROAD_HALF - 6);
+    i === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+  });
+  g.closePath(); g.stroke();
+  g.globalAlpha = 1;
+  // Centre dashes.
+  g.strokeStyle = "rgba(226,232,240,0.5)"; g.lineWidth = 5; g.setLineDash([26, 34]);
+  g.stroke(path); g.setLineDash([]);
+  // Start/finish chequered line.
+  const s0 = TRACK.pts[0], s1 = TRACK.pts[1];
+  const sa = Math.atan2(s1.y - s0.y, s1.x - s0.x);
+  g.save();
+  g.translate(s0.x, s0.y); g.rotate(sa);
+  for (let r = -2; r < 2; r++) for (let c = 0; c < 14; c++) {
+    g.fillStyle = (r + c) % 2 === 0 ? "#f8fafc" : "#0f172a";
+    g.fillRect(r * 7, -ROAD_HALF + c * 15, 7, 15);
+  }
+  g.restore();
+})();
+
+function drawCar(g, car) {
+  g.save();
+  g.translate(car.x, car.y);
+  g.rotate(car.angle);
+  // Shadow.
+  g.fillStyle = "rgba(0,0,0,0.35)";
+  g.beginPath(); g.roundRect(-24, -13, 48, 26, 8); g.fill();
+  // Wheels.
+  g.fillStyle = "#0f172a";
+  g.fillRect(-16, -17, 12, 6); g.fillRect(6, -17, 12, 6);
+  g.fillRect(-16, 11, 12, 6); g.fillRect(6, 11, 12, 6);
+  // Body.
+  g.fillStyle = car.color;
+  g.beginPath(); g.roundRect(-24, -12, 48, 24, 8); g.fill();
+  g.fillStyle = car.dark;
+  g.beginPath(); g.roundRect(-20, -12, 10, 24, 5); g.fill(); // rear wing base
+  g.fillStyle = "#0f172a";
+  g.beginPath(); g.roundRect(-6, -9, 14, 18, 5); g.fill(); // cockpit
+  g.fillStyle = "rgba(186,230,253,0.85)";
+  g.beginPath(); g.roundRect(-2, -7, 8, 14, 3); g.fill(); // windshield
+  // Nose stripe + headlights.
+  g.fillStyle = "rgba(255,255,255,0.85)";
+  g.fillRect(20, -2, 4, 4);
+  g.fillStyle = "#fef08a";
+  g.fillRect(22, -9, 2, 4); g.fillRect(22, 5, 2, 4);
+  g.restore();
+  // Name tag.
+  g.font = "bold 13px system-ui, sans-serif";
+  g.textAlign = "center";
+  g.fillStyle = "rgba(2,6,23,0.65)";
+  const tw = g.measureText(car.name).width + 12;
+  g.beginPath(); g.roundRect(car.x - tw / 2, car.y - 44, tw, 18, 9); g.fill();
+  g.fillStyle = "#fff";
+  g.fillText(car.name, car.x, car.y - 31);
+}
+
+function drawMinimap() {
+  mapCtx.clearRect(0, 0, 220, 150);
+  const sx = 220 / WORLD_W, sy = 150 / WORLD_H;
+  mapCtx.strokeStyle = "rgba(148,163,184,0.9)";
+  mapCtx.lineWidth = 5; mapCtx.lineJoin = "round";
+  mapCtx.beginPath();
+  TRACK.pts.forEach((p, i) => (i === 0 ? mapCtx.moveTo(p.x * sx, p.y * sy) : mapCtx.lineTo(p.x * sx, p.y * sy)));
+  mapCtx.closePath(); mapCtx.stroke();
+  for (const car of cars) {
+    mapCtx.fillStyle = car.color;
+    mapCtx.beginPath(); mapCtx.arc(car.x * sx, car.y * sy, car.human ? 6 : 4.5, 0, 7); mapCtx.fill();
+    mapCtx.strokeStyle = "#0f172a"; mapCtx.lineWidth = 1.5; mapCtx.stroke();
+  }
+}
+
+function render() {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = "#070b14";
+  ctx.fillRect(0, 0, W, H);
+  // Camera follows the player, looking slightly ahead.
+  const p = cars[0];
+  const tx = p.x + Math.cos(p.angle) * p.speed * 0.35;
+  const ty = p.y + Math.sin(p.angle) * p.speed * 0.35;
+  camX += (tx - camX) * 0.08; camY += (ty - camY) * 0.08;
+  const zoom = camZoom;
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-camX, -camY);
+  ctx.drawImage(trackLayer, 0, 0);
+  for (const s of skids) {
+    ctx.save();
+    ctx.translate(s.x, s.y); ctx.rotate(s.a);
+    ctx.fillStyle = `rgba(15,23,42,${0.35 * s.life})`;
+    ctx.fillRect(-14, -13, 10, 4); ctx.fillRect(-14, 9, 10, 4);
+    ctx.restore();
+  }
+  for (const part of particles) {
+    ctx.fillStyle = `rgba(203,213,225,${0.4 * part.life})`;
+    ctx.beginPath(); ctx.arc(part.x, part.y, part.r, 0, 7); ctx.fill();
+  }
+  for (const car of cars) drawCar(ctx, car);
+  ctx.restore();
+  // Vignette.
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, H * 0.95);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.35)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// HUD, flow, main loop, screenshot modes
+// ---------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+function show(el, on) { el.classList.toggle("hidden", !on); }
+
+function startRace() {
+  resetRace();
+  state = "countdown";
+  countdownT = 0;
+  countdownShown = "";
+  show($("title"), false); show($("results"), false); show($("toast"), false);
+  show($("race"), true); show($("times"), true); show($("map"), true); show($("speed"), true);
+  show($("banner"), true);
+}
+
+function togglePause() {
+  if (state === "racing") { state = "paused"; showBanner("PAUSED", "Press P to resume — R restarts"); }
+  else if (state === "paused") { state = "racing"; show($("banner"), false); }
+}
+
+function showBanner(big, sub) {
+  $("banner").querySelector(".big").textContent = big;
+  $("banner").querySelector(".sub").textContent = sub || "";
+  show($("banner"), true);
+}
+
+function showResults() {
+  state = "finished";
+  const order = [...cars].sort((a, b) => {
+    if (a.finished && b.finished) return a.finishTime - b.finishTime;
+    if (a.finished) return -1;
+    if (b.finished) return 1;
+    return carProgress(b) - carProgress(a);
+  });
+  const me = order.indexOf(cars[0]) + 1;
+  let html = `<h2>${me === 1 ? "🏆 YOU WIN!" : "🏁 RACE OVER — " + ord(me).toUpperCase()}</h2>`;
+  html += `<div>Your best lap ${fmt(cars[0].lapTimes.length ? Math.min(...cars[0].lapTimes) : null)} · Total ${fmt(cars[0].finishTime || null)}</div><table>`;
+  order.forEach((c, i) => {
+    html += `<tr><td>${ord(i + 1)} &nbsp; <b style="color:${c.color}">${c.name}</b></td><td>${c.finished ? fmt(c.finishTime) : "DNF · lap " + c.lap}</td></tr>`;
+  });
+  html += `</table><div class="again">Press R to race again · your demo-race report is in out/race-report.json (node main.ts)</div>`;
+  $("results").innerHTML = html;
+  show($("banner"), false);
+  show($("results"), true);
+}
+
+function updateHUD() {
+  const me = cars[0];
+  $("race").querySelector(".pos").textContent = ord(playerPosition());
+  $("race").querySelector(".lap").textContent = "LAP " + Math.min(me.lap, LAPS) + "/" + LAPS;
+  const best = me.lapTimes.length ? Math.min(...me.lapTimes) : null;
+  const last = me.lapTimes.length ? me.lapTimes[me.lapTimes.length - 1] : null;
+  $("times").innerHTML = `TIME <b>${fmt(raceTime)}</b><br>BEST LAP <b>${fmt(best)}</b><br>LAST LAP <b>${fmt(last)}</b>`;
+  $("speed").querySelector(".num").textContent = String(Math.round(Math.abs(me.speed) * 0.42));
+  drawMinimap();
+}
+
+let lastT = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (t - lastT) / 1000 || DT);
+  lastT = t;
+  if (state === "countdown") {
+    countdownT += dt;
+    const n = 3 - Math.floor(countdownT / 0.8);
+    if (countdownT < 2.4) {
+      const label = String(Math.max(1, n));
+      if (label !== countdownShown) { countdownShown = label; showBanner(label, "Get ready…"); }
+    } else {
+      showBanner("GO!", "");
+      state = "racing";
+      setTimeout(() => { if (state === "racing") show($("banner"), false); }, 700);
+    }
+  } else if (state === "racing") {
+    stepRace(dt);
+  } else if (state === "title" || state === "paused") {
+    // Gentle attract camera drift on the title screen.
+    if (state === "title") { camX = 1200 + Math.sin(t / 9000) * 260; camY = 800 + Math.cos(t / 11000) * 160; }
+  }
+  render();
+  if (state === "racing" || state === "paused" || state === "finished" || state === "countdown") updateHUD();
+}
+
+// Screenshot modes for the entry's screenshots/ (real captures of the game):
+// ?shot=title  — title screen over the circuit
+// ?shot=race   — mid-race, lap 2, autopilot duelling Vex
+// ?shot=finish — results table after a full autopilot race
+const params = new URLSearchParams(location.search);
+const shot = params.get("shot");
+resetRace();
+if (shot === "race" || shot === "finish") {
+  autopilot = true;
+  startRace();
+  state = "racing"; // skip the countdown for a clean capture
+  show($("banner"), false);
+  const target = shot === "race" ? 25 : 400; // seconds of simulated race
+  let sim = 0;
+  while (sim < target && !cars[0].finished) { stepRace(DT); sim += DT; }
+  if (shot === "finish") { // let the stragglers finish, then show results
+    let guard = 0;
+    while (state === "racing" && guard++ < 60 * 120) stepRace(DT);
+    if (state !== "finished") showResults();
+  }
+  updateHUD();
+  render();
+} else {
+  state = "title";
+  requestAnimationFrame(frame);
+}
+if (shot) {
+  // One static frame is enough for a capture; keep rendering live anyway.
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
