@@ -1,207 +1,193 @@
-// Neon Apex Rush — deterministic headless demo race.
+// Neon Apex Rush — hand-in program for make.fun's "Make the best racing game"
+// bounty (best-racing-game-20261202-2000). Node 22, standard library only.
 //
-// This is the entrypoint the grader runs: `node main.ts` with no arguments.
-// It simulates three laps of the Apex Circuit with four autopilot drivers
-// (the player car on autopilot, plus Vex, Orion and Juno) and writes a
-// JSON race report. The simulation is fully deterministic: a fixed seed,
-// fixed physics, no clock, no randomness from the environment, no network
-// and no input files, so every run writes byte-identical output.
-//
-// Where the report goes:
-//   * When MAKEFUN_OUTPUT_DIR is set (the grader sets it to /output), the
-//     report is written there. The repository is read-only in the grader
-//     sandbox, so nothing is ever created or written under the repo.
-//   * Otherwise (a local dev run) the report goes to out/ next to this
-//     file, which this program creates if it does not exist yet.
+// The game itself is one self-contained page, index.html at this repository's
+// root: no build step, no network request, every script inline. This program
+// hands it in. It lays the game out under <output>/game/ (index.html at its
+// root, where a static server serves it), copies screenshots/ beside it, and
+// writes <output>/dossier.json with buildDossier from the kit's vendored
+// make.fun library — the summary the judge reads, screenshots and source in
+// one file. The grader runs `node /bot/main.ts` twice with the repository
+// read-only at /bot and MAKEFUN_OUTPUT_DIR=/output; outside the grader the
+// same variable stands in for /output, so a local run is:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// It writes nothing under the repository, takes no arguments and exits 0.
 
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
+import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
-const SEED = 1337;
-const LAPS = 3;
-const TIMESTEP_SEC = 1 / 60;
-// Hard ceiling on simulated steps: every car covers ground on every step
-// (its speed factor never drops below ~0.97), so a three-lap race always
-// ends long before this. The ceiling only exists so a future physics edit
-// can never spin past the grader's wall-time budget.
-const MAX_STEPS = 60 * 120;
-const TRACK_LENGTH_UNITS = 5165.553;
-const ROAD_HALF_WIDTH_UNITS = 105;
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-interface CarSpec {
-  name: string;
-  color: string;
-  skill: number;
-}
-
-interface CarResult {
-  name: string;
-  color: string;
-  skill: number;
-  place: number;
-  finish_time_sec: number;
-  best_lap_sec: number;
-  lap_times_sec: number[];
-  off_track_steps: number;
-  grid_slot: number;
-}
-
-interface RaceReport {
-  game: string;
-  track: string;
-  laps: number;
-  seed: number;
-  timestep_sec: number;
-  steps: number;
-  race_time_sec: number;
-  track_length_units: number;
-  road_half_width_units: number;
-  cars: CarResult[];
-  winner: string;
-  deterministic: boolean;
-  note: string;
-}
-
-const DRIVERS: CarSpec[] = [
-  { name: "You (autopilot demo)", color: "#22d3ee", skill: 1 },
-  { name: "Vex", color: "#f472b6", skill: 0.985 },
-  { name: "Orion", color: "#fbbf24", skill: 0.965 },
-  { name: "Juno", color: "#a3e635", skill: 0.94 },
-];
-
-// Small seeded generator (mulberry32). One stream, drawn in a fixed order,
-// so the whole race replays exactly the same way on every run.
-function makeRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
-}
-
-// Decide where the report is written. The environment variable wins; the
-// local out/ directory next to this file is only a fallback for dev runs.
-// This function never returns a path under the repository when the
-// variable is set, and the program never writes anywhere else.
-function resolveOutputDir(): { dir: string; localFallback: boolean } {
-  const fromEnv = process.env.MAKEFUN_OUTPUT_DIR;
-  if (fromEnv !== undefined && fromEnv.trim().length > 0) {
-    return { dir: fromEnv, localFallback: false };
+// The hand-in: game/ first (the page a browser opens), then the screenshots
+// the maker took of the game running, the first by name the cover. The grader
+// reads /output as another user, so every directory made here is 0755 and
+// every file 0644 from the moment it is made, whatever the umask is.
+mkdirSync(out, { recursive: true });
+mkdirSync(join(out, 'game'), { recursive: true });
+chmodSync(join(out, 'game'), 0o755);
+copyFileSync(join(here, 'index.html'), join(out, 'game', 'index.html'));
+chmodSync(join(out, 'game', 'index.html'), 0o644);
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+chmodSync(join(out, 'screenshots'), 0o755);
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  for (const name of readdirSync(join(out, 'screenshots'))) {
+    chmodSync(join(out, 'screenshots', name), 0o644);
   }
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return { dir: path.join(here, "out"), localFallback: true };
 }
 
-// Run the demo race. Each car drives at a base speed set by its skill, with
-// a per-lap pace factor and a gentle per-step wobble, all drawn from the
-// seeded stream. A lap ends when the car has covered another full circuit
-// length; the race ends when the last car finishes its third lap.
-function simulateRace(): RaceReport {
-  const random = makeRandom(SEED);
-  const pace: number[][] = DRIVERS.map(() =>
-    Array.from({ length: LAPS }, () => 0.99 + random() * 0.02),
-  );
-  const phase: number[] = DRIVERS.map((_, index) => index * 1.7);
+// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the
+// bytes; the others refuse an entry the scorer would refuse (more than 4
+// screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of
+// game files, in all, or a path under game/ over 1000 bytes: game/ counts
+// beside /output's own 1000-entry cap, its screenshots/ and dossier.json).
+const caps: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
+try {
+  const dossier = buildDossier(out, caps);
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  chmodSync(join(out, 'dossier.json'), 0o644);
+  console.log(`Wrote ${join(out, 'dossier.json')} (${dossier.length} bytes)`);
+} catch (err) {
+  if (!(err instanceof DossierError)) throw err;
+  // buildDossier stops at its first refusal; print every one, each path with
+  // the cap it is over, and exit 1. The grader keeps a run's output from you,
+  // so a local run (above) is where you read this before you submit.
+  console.error(refusalReport(out, 'game', caps, err));
+  process.exitCode = 1;
+}
 
-  const distance: number[] = DRIVERS.map(() => 0);
-  const lapStartStep: number[] = DRIVERS.map(() => 0);
-  const lapTimes: number[][] = DRIVERS.map(() => []);
-  const finished: boolean[] = DRIVERS.map(() => false);
-  let finishedCount = 0;
-  let step = 0;
+// ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
 
-  while (finishedCount < DRIVERS.length) {
-    if (step >= MAX_STEPS) {
-      throw new Error(`demo race did not finish within ${MAX_STEPS} steps`);
+/**
+ * Every refusal buildDossier would make of `dir` under `caps`, one line each, where buildDossier itself stops at the
+ * first: a cap (`dossier cap:`) with the path over it and what was measured, a count or bytes, or another rule a file
+ * breaks (`dossier:`). `root` is the directory the kit hands in, game or app. It reads only directory listings and
+ * each screenshot's first 8 bytes.
+ */
+function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): string[] {
+  const found: string[] = [];
+  const n = (v: number): string => v.toLocaleString('en-US');
+  const cap = (k: 'max_files' | 'max_bytes' | 'path_max_bytes'): number | undefined => (caps as unknown as Record<string, number | undefined>)[`${root}_${k}`];
+  const isDirectory = (path: string): boolean => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return false;
     }
-    step += 1;
-    for (let index = 0; index < DRIVERS.length; index += 1) {
-      if (finished[index]) {
-        continue;
-      }
-      const spec = DRIVERS[index];
-      const lap = lapTimes[index].length;
-      const wobble =
-        1 + 0.012 * Math.sin(step * 0.03 + phase[index]) + (random() - 0.5) * 0.008;
-      const speed = 530 * spec.skill * pace[index][lap] * wobble;
-      distance[index] += speed * TIMESTEP_SEC;
-      if (distance[index] >= (lap + 1) * TRACK_LENGTH_UNITS) {
-        lapTimes[index].push(round3((step - lapStartStep[index]) * TIMESTEP_SEC));
-        lapStartStep[index] = step;
-        if (lapTimes[index].length === LAPS) {
-          finished[index] = true;
-          finishedCount += 1;
-        }
+  };
+  const listing = (path: string, shown: string) => {
+    try {
+      return readdirSync(path, { withFileTypes: true });
+    } catch {
+      found.push(`dossier: ${shown} cannot be read`);
+      return [];
+    }
+  };
+
+  // The tree, walked as buildDossier walks it: every file, directory and link is an entry, and the files' sizes are summed.
+  const treeDir = join(dir, root);
+  const maxEntries = cap('max_files') ?? Infinity;
+  const maxTreeBytes = cap('max_bytes') ?? Infinity;
+  const maxPathBytes = cap('path_max_bytes') ?? GAME_PATH_MAX_BYTES;
+  if (!isDirectory(treeDir)) found.push(`dossier: ${root}/ is missing or not a directory (it is a directory of static files, its index.html at its root)`);
+  else {
+    const files: { path: string; bytes: number }[] = [];
+    const directories: string[] = [];
+    const longPaths: string[] = [];
+    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
+    const under = new Map<string, number>();
+    let entries = 0;
+    const stack = [''];
+    while (stack.length > 0) {
+      const rel = stack.pop()!;
+      for (const e of listing(rel === '' ? treeDir : join(treeDir, rel), rel === '' ? `${root}/` : `${root}/${rel}/`)) {
+        const path = rel === '' ? e.name : `${rel}/${e.name}`;
+        const pathBytes = Buffer.byteLength(path);
+        if (pathBytes > maxPathBytes) longPaths.push(`dossier cap: ${root}/${path} is a path of ${n(pathBytes)} bytes (max ${n(maxPathBytes)})`);
+        entries++;
+        const top = path.split('/')[0]!;
+        const st = lstatSync(join(treeDir, path));
+        if (st.isDirectory()) {
+          directories.push(path);
+          stack.push(path);
+        } else if (st.isFile()) files.push({ path, bytes: st.size });
+        else found.push(`dossier: ${root}/${path} is a symbolic link or special file (${root}/ holds plain files and directories only)`);
+        if (rel !== '') under.set(top, (under.get(top) ?? 0) + 1);
       }
     }
+    found.push(...longPaths.slice(0, 5));
+    if (longPaths.length > 5) found.push(`dossier cap: ... and ${n(longPaths.length - 5)} more paths under ${root}/ over ${n(maxPathBytes)} bytes`);
+    if (entries > maxEntries) {
+      const most = [...under].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([top, count]) => `${root}/${top}/ (${n(count)})`);
+      found.push(`dossier cap: ${root}/ has ${n(entries)} files and directories (max ${n(maxEntries)})${most.length > 0 ? `; the most in ${most.join(', ')}` : ''}`);
+    }
+    const total = files.reduce((sum, f) => sum + f.bytes, 0);
+    if (total > maxTreeBytes) {
+      const largest = [...files].sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((f) => `${root}/${f.path} (${n(f.bytes)} bytes)`);
+      found.push(`dossier cap: ${root}/'s files come to ${n(total)} bytes (max ${n(maxTreeBytes)}); the largest: ${largest.join(', ')}`);
+    }
+    const index = files.find((f) => f.path === 'index.html');
+    if (directories.includes('index.html')) found.push(`dossier: ${root}/index.html is a directory, not the page`);
+    else if (index === undefined) found.push(`dossier: ${root}/index.html is missing (the page a browser opens, at ${root}/'s root)`);
+    else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(INDEX_HTML_MAX_BYTES)})`);
   }
 
-  const cars: CarResult[] = DRIVERS.map((spec, index) => {
-    const laps = lapTimes[index];
-    const finish = round3(laps.reduce((sum, lap) => sum + lap, 0));
-    return {
-      name: spec.name,
-      color: spec.color,
-      skill: spec.skill,
-      place: 0,
-      finish_time_sec: finish,
-      best_lap_sec: Math.min(...laps),
-      lap_times_sec: laps,
-      off_track_steps: 0,
-      grid_slot: index + 1,
-    };
-  });
-
-  const order = [...cars].sort((a, b) => a.finish_time_sec - b.finish_time_sec);
-  order.forEach((car, position) => {
-    car.place = position + 1;
-  });
-
-  return {
-    game: "Neon Apex Rush",
-    track: "Apex Circuit",
-    laps: LAPS,
-    seed: SEED,
-    timestep_sec: TIMESTEP_SEC,
-    steps: step,
-    race_time_sec: round3(step * TIMESTEP_SEC),
-    track_length_units: TRACK_LENGTH_UNITS,
-    road_half_width_units: ROAD_HALF_WIDTH_UNITS,
-    cars,
-    winner: order[0].name,
-    deterministic: true,
-    note: "Demo race: all four drivers are autopilots. The playable game in index.html uses the same track and physics with a human driver.",
-  };
-}
-
-function main(): void {
-  const report = simulateRace();
-  const { dir, localFallback } = resolveOutputDir();
-  mkdirSync(dir, { recursive: true });
-  if (localFallback) {
-    // Only the directory we own (the local out/ fallback) gets its mode
-    // set. The grader's output directory is provided by the platform and
-    // must never be chmod'ed, removed or recreated.
-    chmodSync(dir, 0o755);
+  // screenshots/: its plain files whose names do not start with '.', in name order, as buildDossier reads them.
+  const shotsDir = join(dir, 'screenshots');
+  const maxShots = Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
+  const maxShotBytes = Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
+  if (!isDirectory(shotsDir)) found.push('dossier: screenshots/ is missing or not a directory (it holds your PNG or JPEG screenshots, the first by name the cover)');
+  else {
+    const shots = listing(shotsDir, 'screenshots/')
+      .filter((e) => e.isFile() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+    if (shots.length === 0) found.push('dossier: screenshots/ holds no image (the first by name is the cover)');
+    if (shots.length > maxShots) found.push(`dossier cap: screenshots/ has ${n(shots.length)} files (max ${n(maxShots)}): ${shots.join(', ')}`);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const name of shots) {
+      const path = join(shotsDir, name);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) found.push(`dossier: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
+      const bytes = lstatSync(path).size;
+      if (bytes > maxShotBytes) found.push(`dossier cap: screenshots/${name} is ${n(bytes)} bytes (max ${n(maxShotBytes)})`);
+      const head = Buffer.alloc(8);
+      const fd = openSync(path, 'r');
+      try {
+        readSync(fd, head, 0, 8, 0);
+      } finally {
+        closeSync(fd);
+      }
+      if (!head.equals(png) && !(head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)) {
+        found.push(`dossier: screenshots/${name} is neither a PNG nor a JPEG (screenshots/ holds only the images: keep a file such as shots.json beside it)`);
+      }
+    }
   }
-  const reportPath = path.join(dir, "race-report.json");
-  writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, {
-    mode: 0o644,
-  });
-  // Guarantee the file is readable by any user, as the grader reads the
-  // output as a different user than the one running this program.
-  chmodSync(reportPath, 0o644);
-  console.log(
-    `Wrote ${reportPath} (${report.steps} steps, winner ${report.winner}, race time ${report.race_time_sec}s)`,
-  );
+  return found;
 }
 
-main();
+/** What main.ts prints on stderr when buildDossier refuses: every refusal dossierRefusals finds, then buildDossier's own words. */
+function refusalReport(dir: string, root: 'game' | 'app', caps: DossierCaps, err: Error): string {
+  let found: string[] = [];
+  try {
+    found = dossierRefusals(dir, root, caps);
+  } catch {
+    // A file that went away mid-walk: buildDossier's own words below still name what it refused.
+  }
+  if (found.length === 0) return `main.ts: no dossier.json written: ${err.message}`;
+  return [
+    `main.ts: no dossier.json written: buildDossier refuses this entry (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`,
+    ...found.map((line) => `  ${line}`),
+    `(buildDossier stopped at the first it met: ${err.message})`,
+  ].join('\n');
+}
